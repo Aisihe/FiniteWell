@@ -1,5 +1,5 @@
 import numpy as np
-from numba import njit
+from numba import njit, prange
 from typing import Callable
 import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation
@@ -134,6 +134,7 @@ class Sim:
         self.Vc = np.imag(complexPotential).astype(np.float32)
 
         psi = psi / np.sqrt(np.sum(np.abs(psi)**2) * self.da)
+        self.p = psi
         self.pr = np.real(psi).astype(np.float32)
         self.pc = np.imag(psi).astype(np.float32)
 
@@ -165,84 +166,77 @@ class Sim:
         stride = self.stride
         save_every = int(tf / (anim_length * dt))
 
-        print("method utilizes {8 * N**2 * 4} bytes in cache and {8 * (N/stride)**2 * 4 * anim_length} bytes in storage")
+        print(f"method utilizes {8 * N**2 * 4} bytes in cache and {8 * (N/stride)**2 * 4 * anim_length} bytes in storage")
 
-        self.times, self.probs = _solve(tf, dt, pr, pc, vr, da, N, save_every, stride)
+        times, probs = _solve(tf, dt, pr, pc, vr, da, N, save_every, stride)
+        self.times = times
+        self.probs = probs
 
    
 @njit
-def _propagate2(pAp, pB, V, c, d, da, N):
+def _propagate2(pAp, pB, V, a, b, da, N):
     # dpsi/dt = -i/hbar * (P^2 / 2M  - V) psi
     for x in range(1, N-1):
         for y in range(1, N-1):
-            ham = c * (pB[x+1, y] + pB[x,y+1] - 4 * pB[x,y] + pB[x-1,y] + pB[x,y-1]) / (da) + d * V[x,y] * pB[x,y])
+            ham = a * (pB[x+1, y] + pB[x,y+1] - 4 * pB[x,y] + pB[x-1,y] + pB[x,y-1]) / (da) + b * V[x,y] * pB[x,y]
             pAp[x,y] += ham
             
-@njit
-def _propagate4(pAppp, pApp, pBp, pA, V, c, d, da, N):
+@njit(parallel=True)
+def rk4(pr, pc, V, a, b, dt, da, N):
     # dpsi/dt = -i/hbar * (P^2 / 2M  - V) psi
-    for x in range(1, N-1):
+
+    k1r = np.zeros((N, N))
+    k2r = np.zeros((N, N))
+    k3r = np.zeros((N, N))
+    k4r = np.zeros((N, N))
+    k1c = np.zeros((N, N))
+    k2c = np.zeros((N, N))
+    k3c = np.zeros((N, N))
+    k4c = np.zeros((N, N))
+
+    ham(k1r, pc,              V,-a, b, N, da)
+    ham(k1c, pr,              V, a,-b, N, da)
+
+    ham(k2r, pc + k1c * dt/2, V,-a, b, N, da)
+    ham(k2c, pr + k1r * dt/2, V, a,-b, N, da)
+
+    ham(k3r, pc + k2c * dt/2, V,-a, b, N, da)
+    ham(k3c, pr + k2r * dt/2, V, a,-b, N, da)
+
+    ham(k4r, pc + k3c * dt,   V,-a, b, N, da)
+    ham(k4c, pr + k3r * dt,   V, a,-b, N, da)
+
+    pr += dt * (k1r + 2 * k2r + 2 * k3r + k4r) / 6
+    pc += dt * (k1c + 2 * k2c + 2 * k3c + k4c) / 6
+
+    
+@njit(parallel=True)
+def ham(kpp, k, V, a, b, N, da):
+    for x in prange(1, N-1):
         for y in range(1, N-1):
-            ham = c * (pBp[x+1, y] + pBp[x,y+1] - 4 * pBp[x,y] + pBp[x-1,y] + pBp[x,y-1]) / (da) + d * V[x,y] * pBp[x,y])
-            p1ppp[x,y] += -8 * pApp - ham + 8 * pA
-    
-
-    
-
+            kpp[x,y] = a * (k[x+1, y] + k[x,y+1] - 4 * k[x,y] + k[x-1,y] + k[x,y-1]) / (da) + b * V[x,y] * k[x,y]   
+  
 @njit
 def _solve(tf, dt, pr0, pc0, vr, da, N, save_every : int, stride):
-    #change this method to solve the PDE 
-    #psi and V are stored as 2x2 matrices
-    #represent d/di^2 (psi) through finite differences (or better approximations)
-    #
-
     """Returns (times, psi_array) with shape (n_saved, N)."""
-    tdt = 2 * dt
-    a = 1 * tdt # self.hbar / 2 * self.m
-    b = 1 * tdt# 1 / self.hbar
+    a = 0.5  #  self.hbar / 2 * self.m
+    b = 1  # 1 / self.hbar
    
-
     steps = int(round(tf / dt))
     n_saved = (max(steps - 1, 0) // save_every)
     times = np.empty(n_saved)
     ny, nx = pr0[::stride, ::stride].shape
     probs = np.zeros((n_saved, ny, nx)).astype(np.float32)
-    k = 0
 
-    #first , forward euler, O(h)
-    prppp = np.copy(pr0)
-    prpp  = np.copy(prppp)
-
-    pcppp = np.copy(pc0)
-    pcpp  = np.copy(pcppp)
-
-    #second third and fourth, central euler, O(h^2)
-    _propagate2(prpp, pcppp, vr, -a/2, b/2, da, N)
-    _propagate2(pcpp, pcppp, vr,  a/2,-b/2, da, N)
-
-    prp = np.copy(prpp)
-    pcp = np.copy(pcpp)
-    
-    _propagate(prp, pcpp, vr, -a, b, da, N)
-    _propagate(pcp, prpp, vr, a, -b, da, N)
-
-    pr = np.copy(prp)
-    pc = np.copy(pcp)
-    
-    _propagate(pr, pcp, vr, -a, b, da, N)
-    _propagate(pc, prp, vr, a, -b, da, N)
-
-    #nth step, central euler, O(h^4)
-    for t in range(3, steps, 1):
-        _propagate(prppp, prpp,  pcp, pr, vr, -a, b, da, N)
-        _propagate(pcppp, pcpp,  prp, pc, vr,  a,-b, da, N)
+    pr = np.copy(pr0)
+    pc = np.copy(pc0)
+    #rk4
+    for t in range(steps):
         
-        prppp, prpp, prp, pr = prpp, prp, pr, prppp
-        pcppp, pcpp, pcp, pc = pcpp, pcp, pc, pcppp
-
+        rk4(pr, pc, vr, a, b, dt, da, N)
+        
         if t % save_every == 0:
-            times[k] = (t+1)*dt
-            probs[k] = pr[::stride, ::stride]**2 + pc[::stride, ::stride]**2
-            k += 1
+            times[t//save_every-1] = (t+1)*dt
+            probs[t//save_every-1] = pr[::stride, ::stride]**2 + pc[::stride, ::stride]**2
     
     return times, probs
