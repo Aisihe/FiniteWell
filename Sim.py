@@ -16,7 +16,7 @@ class Sim:
 
         if dim == 1:
             x = self.x[::stride]
-            V = self.v[::stride]
+            V = self.Vr[::stride]
 
             fig, ax = plt.subplots(figsize=(10, 5))
             line, = ax.plot(x, probs[0], color="C0", lw=1.5, label=r"$|\psi|^2$")
