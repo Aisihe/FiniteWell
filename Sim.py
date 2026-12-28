@@ -165,16 +165,26 @@ class Sim:
         stride = self.stride
         save_every = int(tf / (anim_length * dt))
 
+        print("method utilizes {8 * N**2 * 4} bytes in cache and {8 * (N/stride)**2 * 4 * anim_length} bytes in storage")
+
         self.times, self.probs = _solve(tf, dt, pr, pc, vr, da, N, save_every, stride)
 
    
-
 @njit
-def _propagate(out, p, V, c, d, da, N):
+def _propagate2(pAp, pB, V, c, d, da, N):
     # dpsi/dt = -i/hbar * (P^2 / 2M  - V) psi
     for x in range(1, N-1):
         for y in range(1, N-1):
-            out[x,y] += c * (p[x+1, y] + p[x,y+1] - 4 * p[x,y] + p[x-1,y] + p[x,y-1]) / (da) + d * V[x,y] * p[x,y]       
+            ham = c * (pB[x+1, y] + pB[x,y+1] - 4 * pB[x,y] + pB[x-1,y] + pB[x,y-1]) / (da) + d * V[x,y] * pB[x,y])
+            pAp[x,y] += ham
+            
+@njit
+def _propagate4(pAppp, pApp, pBp, pA, V, c, d, da, N):
+    # dpsi/dt = -i/hbar * (P^2 / 2M  - V) psi
+    for x in range(1, N-1):
+        for y in range(1, N-1):
+            ham = c * (pBp[x+1, y] + pBp[x,y+1] - 4 * pBp[x,y] + pBp[x-1,y] + pBp[x,y-1]) / (da) + d * V[x,y] * pBp[x,y])
+            p1ppp[x,y] += -8 * pApp - ham + 8 * pA
     
 
     
@@ -199,25 +209,36 @@ def _solve(tf, dt, pr0, pc0, vr, da, N, save_every : int, stride):
     probs = np.zeros((n_saved, ny, nx)).astype(np.float32)
     k = 0
 
-    #first step
-    pr  = np.copy(pr0)
-    pc  = np.copy(pc0)
-    prp = np.copy(pr)
-    pcp = np.copy(pc)
+    #first , forward euler, O(h)
+    prppp = np.copy(pr0)
+    prpp  = np.copy(prppp)
 
-    _propagate(prp, pc, vr, -a/2, b/2, da, N)
-    _propagate(pcp, pr, vr,  a/2,-b/2, da, N)
+    pcppp = np.copy(pc0)
+    pcpp  = np.copy(pcppp)
 
-    prp, pr = pr, prp
-    pcp, pc = pc, pcp
+    #second third and fourth, central euler, O(h^2)
+    _propagate2(prpp, pcppp, vr, -a/2, b/2, da, N)
+    _propagate2(pcpp, pcppp, vr,  a/2,-b/2, da, N)
 
-
-    for t in range(1, steps, 1):
-        _propagate(prp, pc, vr, -a, b, da, N)
-        _propagate(pcp, pr, vr, a, -b, da, N)
+    prp = np.copy(prpp)
+    pcp = np.copy(pcpp)
     
-        prp, pr = pr, prp
-        pcp, pc = pc, pcp
+    _propagate(prp, pcpp, vr, -a, b, da, N)
+    _propagate(pcp, prpp, vr, a, -b, da, N)
+
+    pr = np.copy(prp)
+    pc = np.copy(pcp)
+    
+    _propagate(pr, pcp, vr, -a, b, da, N)
+    _propagate(pc, prp, vr, a, -b, da, N)
+
+    #nth step, central euler, O(h^4)
+    for t in range(3, steps, 1):
+        _propagate(prppp, prpp,  pcp, pr, vr, -a, b, da, N)
+        _propagate(pcppp, pcpp,  prp, pc, vr,  a,-b, da, N)
+        
+        prppp, prpp, prp, pr = prpp, prp, pr, prppp
+        pcppp, pcpp, pcp, pc = pcpp, pcp, pc, pcppp
 
         if t % save_every == 0:
             times[k] = (t+1)*dt
