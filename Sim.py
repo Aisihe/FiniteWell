@@ -1,4 +1,5 @@
 import numpy as np
+import scipy.fft as fft
 from numba import njit, prange
 from typing import Callable
 import matplotlib.pyplot as plt
@@ -15,8 +16,8 @@ class Sim:
         probs = self.probs 
 
         if dim == 1:
-            x = self.x[::stride]
-            V = self.Vr[::stride]
+            x = self.axes[0][::stride]
+            V = self.v[::stride]
 
             fig, ax = plt.subplots(figsize=(10, 5))
             line, = ax.plot(x, probs[0], color="C0", lw=1.5, label=r"$|\psi|^2$")
@@ -45,10 +46,9 @@ class Sim:
             anim = FuncAnimation(fig, update1, frames=len(times),
                                 interval=interval, blit=False)
             return anim
-            #def animate(self, times, probs, stride=4, interval=40, show_potential=True):
         elif dim == 2:
-            x = self.x[::stride, ::stride]
-            y = self.y[::stride, ::stride]
+            x = self.axes[0][::stride, ::stride]
+            y = self.axes[1][::stride, ::stride]
             V = self.v[::stride, ::stride]
             zmax = probs.max()
 
@@ -82,7 +82,7 @@ class Sim:
             return FuncAnimation(fig, update, frames=len(times),
                                 interval=interval, blit=False)
             
-    def __init__(self, psi0: Callable, V: Callable, bounds, stride:int, anim_length=100, N=2048,
+    def __init__(self, psi0: Callable, V: Callable, bounds, stride:int,  N=2048,
                  hbar=1.0, m=1.0):
         """
         psi0: initial wavefunction in x-basis
@@ -93,44 +93,28 @@ class Sim:
         """
         dim = len(bounds) // 2
         self.dim = dim
-        if dim >= 1:
-            x_min = bounds[0]
-            x_max = bounds[1]
-            self.x = np.linspace(x_min, x_max, N, endpoint=True)
-            self.dx = (x_max - x_min) / N
-            self.da = self.dx
-            self.x = np.meshgrid(self.x, indexing='xy')
-        if dim >= 2:
-            y_min = bounds[2]
-            y_max = bounds[3]
-            self.y = np.linspace(y_min, y_max, N, endpoint=True)
-            self.dy = (y_max - y_min) / N
-            self.da *= self.dy
-            self.x, self.y = np.meshgrid(self.x, self.y, indexing='xy')
-        if dim >= 3: 
-            z_min = bounds[4]
-            z_max = bounds[5]
-            self.z = np.linspace(y_min, y_max, N, endpoint=True)
-            self.dz = (z_max - z_min) / N
-            self.da *= self.dz
-            self.x, self.y, self.z = np.meshgrid(self.x, self.y, self.z, indexing='xy')
+
+        self.ds, self.axes, momenta = [], [], []
+  
+        for i in range(0, len(bounds), 2):
+            min = bounds[i]
+            max = bounds[i+1]
+
+            self.ds.append((max-min)/(N-1))
+            self.axes.append(np.linspace(min, max, N, endpoint=True))
+            momenta.append(2 * np.pi * fft.fftfreq(N, self.ds[i//2]))
+
+        self.axes = np.meshgrid(*self.axes, indexing='xy')
+        momenta = np.meshgrid(*momenta, indexing='xy')
+        self.momenta = sum([p**2 for p in momenta])
 
         self.hbar, self.m = hbar, m
         self.N = N
         self.stride = stride
-        self.anim_length = anim_length
 
-        if dim == 1:
-            self.v = V(self.x).astype(np.float32)
-            psi = psi0(self.x).astype(np.complex64)
-        elif dim == 2:
-            self.v = V(self.x, self.y).astype(np.float32)
-            psi = psi0(self.x, self.y).astype(np.complex64)
-        elif dim == 3:
-            self.v = V(self.x, self.y, self.z).astype(np.float32)
-            psi = psi0(self.x, self.y, self.z).astype(np.complex64)
-
-        psi = psi / np.sqrt(np.sum(np.abs(psi)**2) * self.da)
+        self.v = V(*self.axes).astype(np.float32)
+        psi = psi0(*self.axes).astype(np.complex64)
+        psi = psi / np.sqrt(np.sum(np.abs(psi)**2) * np.prod(self.ds))
         self.p = psi
 
     # def momentum_space(self, psi=None):
@@ -149,22 +133,24 @@ class Sim:
     #     N = self.N
     #     return _propagate(out, p, V, c, d, da, N)
 
-    def solve(self, tf, dt):
+    def solve(self, tf, dt, save_every):
         p = self.p
-        vr = self.v
-        da = self.dx * self.dy
+        v = self.v
+        p2 = self.momenta
         N = self.N
-        a = self.hbar/(2 * self.m)
-        b = 1 / self.hbar
-        anim_length = self.anim_length
+        hbar, m = self.hbar, self.m
+        a = np.exp(-1j * v * dt / (2 * hbar))
+        b = np.exp(-1j * hbar * dt * (p2) / (2 * m))
+
         stride = self.stride
-        save_every = int(tf / (anim_length * dt))
 
-        print(f"method utilizes {8 * N**2 * 4} bytes in cache and {8 * (N/stride)**2 * 4 * anim_length} bytes in storage")
+        #print(f"method utilizes {8 * N**2 * 4} bytes in cache and {8 * (N/stride)**2 * 4 * anim_length} bytes in storage")
 
-        times, probs = _solve(tf, dt, p, vr, da, N, a, b, save_every, stride)
+        times, probs = _solve(tf, dt, p, v, a, b, save_every, stride)
         self.times = np.asarray(times)
         self.probs = np.asarray(probs)
+
+
 
    
 @njit
@@ -191,29 +177,36 @@ def ham(k, p, V, a, b, N, da):
     for x in prange(1, N-1):
         for y in range(1, N-1):
             k[x,y] = 1j * (a * (p[x+1, y] + p[x,y+1] - 4 * p[x,y] + p[x-1,y] + p[x,y-1]) / (da) - b * V[x,y] * p[x,y])
-  
-@njit
-def _solve(tf, dt, p0, vr, da, N, a, b, save_every : int, stride):
+
+#@njit
+def _splitstep(p, a, b):
+    #a = -1j * dt / 2 * hbar
+    #b = -1j * dt / 2 * hbar * m
+    p *= a
+    p = fft.ifftn(b * fft.fftn(p, workers=-2), workers=-2)
+    p *= a
+    return p
+
+#@njit
+def _solve(tf, dt, p0, v, a, b, save_every : int, stride):
     """Returns (times, psi_array) with shape (n_saved, N)."""
     steps = int(round(tf / dt))
-    n_saved = (max(steps - 1, 0) // save_every)
+    n_saved = (max(steps, 0) // save_every)
+    sl = (slice(None, None, stride),) * p0.ndim
+
     times = np.empty(n_saved)
-    ny, nx = p0[::stride, ::stride].shape
-    probs = np.zeros((n_saved, ny, nx)).astype(np.float64)
+    probs = np.empty((n_saved, *p0[sl].shape))
 
     p = np.copy(p0)
-    k1 = np.zeros_like(p)
-    k2 = np.zeros_like(p)
-    k3 = np.zeros_like(p)
-    k4 = np.zeros_like(p)
 
     #rk4
     for t in range(steps):
         
-        rk4(p, vr, a, b, N, da, dt, k1, k2, k3, k4)
+        p = _splitstep(p, a, b)
         
-        if t % save_every == 0:
-            times[t//save_every-1] = (t+1)*dt
-            probs[t//save_every-1] = np.abs(p)[::stride, ::stride]**2
+        if (t + 1) % save_every == 0:
+            i = (t+1) // save_every - 1
+            times[i] = (t+1)*dt
+            probs[i] = np.abs(p[sl])**2
     
     return times, probs
