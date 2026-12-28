@@ -16,7 +16,7 @@ class Sim:
 
         if dim == 1:
             x = self.x[::stride]
-            V = self.Vr[::stride]
+            V = self.v[::stride]
 
             fig, ax = plt.subplots(figsize=(10, 5))
             line, = ax.plot(x, probs[0], color="C0", lw=1.5, label=r"$|\psi|^2$")
@@ -49,7 +49,7 @@ class Sim:
         elif dim == 2:
             x = self.x[::stride, ::stride]
             y = self.y[::stride, ::stride]
-            V = self.Vr[::stride, ::stride]
+            V = self.v[::stride, ::stride]
             zmax = probs.max()
 
             fig = plt.figure(figsize=(7, 6))
@@ -121,122 +121,99 @@ class Sim:
         self.anim_length = anim_length
 
         if dim == 1:
-            complexPotential = V(self.x).astype(complex)
-            psi = psi0(self.x).astype(complex)
+            self.v = V(self.x).astype(np.float32)
+            psi = psi0(self.x).astype(np.complex64)
         elif dim == 2:
-            complexPotential = V(self.x, self.y).astype(complex)
-            psi = psi0(self.x, self.y).astype(complex)
+            self.v = V(self.x, self.y).astype(np.float32)
+            psi = psi0(self.x, self.y).astype(np.complex64)
         elif dim == 3:
-            complexPotential = V(self.x, self.y, self.z).astype(complex)
-            psi = psi0(self.x, self.y, self.z).astype(complex)
-
-        self.Vr = np.real(complexPotential).astype(np.float32)
-        self.Vc = np.imag(complexPotential).astype(np.float32)
+            self.v = V(self.x, self.y, self.z).astype(np.float32)
+            psi = psi0(self.x, self.y, self.z).astype(np.complex64)
 
         psi = psi / np.sqrt(np.sum(np.abs(psi)**2) * self.da)
         self.p = psi
-        self.pr = np.real(psi).astype(np.float32)
-        self.pc = np.imag(psi).astype(np.float32)
 
-
-
-
-    def momentum_space(self, psi=None):
-        """phi(p) on grid p = hbar*k, normalized so sum|phi|^2 dp = 1."""
-        psi = self.psi if psi is None else psi
-        phi = np.fft.fft(psi) * self.dx / np.sqrt(2 * np.pi * self.hbar)
-        return np.fft.fftshift(phi)
+    # def momentum_space(self, psi=None):
+    #     """phi(p) on grid p = hbar*k, normalized so sum|phi|^2 dp = 1."""
+    #     psi = self.psi if psi is None else psi
+    #     phi = np.fft.fft(psi) * self.dx / np.sqrt(2 * np.pi * self.hbar)
+    #     return np.fft.fftshift(phi)
 
 
 #break into real and complex part
 #use np.float32
 #solve system with rk4
 
-    def propagate(self, out, p, V, c, d):
-        da = self.dx * self.dy
-        N = self.N
-        return _propagate(out, p, V, c, d, da, N)
+    # def propagate(self, out, p, V, c, d):
+    #     da = self.dx * self.dy
+    #     N = self.N
+    #     return _propagate(out, p, V, c, d, da, N)
 
     def solve(self, tf, dt):
-        pr, pc = self.pr, self.pc
-        vr = self.Vr
+        p = self.p
+        vr = self.v
         da = self.dx * self.dy
         N = self.N
+        a = self.hbar/(2 * self.m)
+        b = 1 / self.hbar
         anim_length = self.anim_length
         stride = self.stride
         save_every = int(tf / (anim_length * dt))
 
         print(f"method utilizes {8 * N**2 * 4} bytes in cache and {8 * (N/stride)**2 * 4 * anim_length} bytes in storage")
 
-        times, probs = _solve(tf, dt, pr, pc, vr, da, N, save_every, stride)
-        self.times = times
-        self.probs = probs
+        times, probs = _solve(tf, dt, p, vr, da, N, a, b, save_every, stride)
+        self.times = np.asarray(times)
+        self.probs = np.asarray(probs)
 
    
 @njit
 def _propagate2(pAp, pB, V, a, b, da, N):
-    # dpsi/dt = -i/hbar * (P^2 / 2M  - V) psi
+    # dpsi/dt =  ihbar/2m lap(psi) - iV/hbar  psi
     for x in range(1, N-1):
         for y in range(1, N-1):
             ham = a * (pB[x+1, y] + pB[x,y+1] - 4 * pB[x,y] + pB[x-1,y] + pB[x,y-1]) / (da) + b * V[x,y] * pB[x,y]
-            pAp[x,y] += ham
+            pAp[x,y] += 1j * ham
             
-@njit(parallel=True)
-def rk4(pr, pc, V, a, b, dt, da, N):
-    # dpsi/dt = -i/hbar * (P^2 / 2M  - V) psi
+@njit
+def rk4(p, V, a, b, N, da, dt, k1, k2, k3, k4):
 
-    k1r = np.zeros((N, N))
-    k2r = np.zeros((N, N))
-    k3r = np.zeros((N, N))
-    k4r = np.zeros((N, N))
-    k1c = np.zeros((N, N))
-    k2c = np.zeros((N, N))
-    k3c = np.zeros((N, N))
-    k4c = np.zeros((N, N))
-
-    ham(k1r, pc,              V,-a, b, N, da)
-    ham(k1c, pr,              V, a,-b, N, da)
-
-    ham(k2r, pc + k1c * dt/2, V,-a, b, N, da)
-    ham(k2c, pr + k1r * dt/2, V, a,-b, N, da)
-
-    ham(k3r, pc + k2c * dt/2, V,-a, b, N, da)
-    ham(k3c, pr + k2r * dt/2, V, a,-b, N, da)
-
-    ham(k4r, pc + k3c * dt,   V,-a, b, N, da)
-    ham(k4c, pr + k3r * dt,   V, a,-b, N, da)
-
-    pr += dt * (k1r + 2 * k2r + 2 * k3r + k4r) / 6
-    pc += dt * (k1c + 2 * k2c + 2 * k3c + k4c) / 6
+    ham(k1, p,             V, a, b, N, da)
+    ham(k2, p + k1 * dt/2, V, a, b, N, da)
+    ham(k3, p + k2 * dt/2, V, a, b, N, da)
+    ham(k4, p + k3 * dt  , V, a, b, N, da)
+  
+    p += dt * (k1 + 2 * k2 + 2 * k3 + k4) / 6
 
     
 @njit(parallel=True)
-def ham(kpp, k, V, a, b, N, da):
+def ham(k, p, V, a, b, N, da):
     for x in prange(1, N-1):
         for y in range(1, N-1):
-            kpp[x,y] = a * (k[x+1, y] + k[x,y+1] - 4 * k[x,y] + k[x-1,y] + k[x,y-1]) / (da) + b * V[x,y] * k[x,y]   
+            k[x,y] = 1j * (a * (p[x+1, y] + p[x,y+1] - 4 * p[x,y] + p[x-1,y] + p[x,y-1]) / (da) - b * V[x,y] * p[x,y])
   
 @njit
-def _solve(tf, dt, pr0, pc0, vr, da, N, save_every : int, stride):
+def _solve(tf, dt, p0, vr, da, N, a, b, save_every : int, stride):
     """Returns (times, psi_array) with shape (n_saved, N)."""
-    a = 0.5  #  self.hbar / 2 * self.m
-    b = 1  # 1 / self.hbar
-   
     steps = int(round(tf / dt))
     n_saved = (max(steps - 1, 0) // save_every)
     times = np.empty(n_saved)
-    ny, nx = pr0[::stride, ::stride].shape
-    probs = np.zeros((n_saved, ny, nx)).astype(np.float32)
+    ny, nx = p0[::stride, ::stride].shape
+    probs = np.zeros((n_saved, ny, nx)).astype(np.float64)
 
-    pr = np.copy(pr0)
-    pc = np.copy(pc0)
+    p = np.copy(p0)
+    k1 = np.zeros_like(p)
+    k2 = np.zeros_like(p)
+    k3 = np.zeros_like(p)
+    k4 = np.zeros_like(p)
+
     #rk4
     for t in range(steps):
         
-        rk4(pr, pc, vr, a, b, dt, da, N)
+        rk4(p, vr, a, b, N, da, dt, k1, k2, k3, k4)
         
         if t % save_every == 0:
             times[t//save_every-1] = (t+1)*dt
-            probs[t//save_every-1] = pr[::stride, ::stride]**2 + pc[::stride, ::stride]**2
+            probs[t//save_every-1] = np.abs(p)[::stride, ::stride]**2
     
     return times, probs
