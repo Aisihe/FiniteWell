@@ -7,8 +7,6 @@ from matplotlib.animation import FuncAnimation
 
 
 class Sim:
-
-
     def animate(self, interval=30, show_potential=True):
         dim = self.dim
         stride = self.stride
@@ -82,7 +80,7 @@ class Sim:
             return FuncAnimation(fig, update, frames=len(times),
                                 interval=interval, blit=False)
             
-    def __init__(self, psi0: Callable, V: Callable, bounds, stride:int,  N=2048,
+    def __init__(self, psi0: Callable, V: Callable, bounds, stride:int, isDirichlet=True, N=2048,
                  hbar=1.0, m=1.0):
         """
         psi0: initial wavefunction in x-basis
@@ -94,19 +92,25 @@ class Sim:
         dim = len(bounds) // 2
         self.dim = dim
 
-        self.ds, self.axes, momenta = [], [], []
-  
+        self.ds, self.axes, self.momenta = [], [], []
+        self.isDirichlet = isDirichlet
         for i in range(0, len(bounds), 2):
             min = bounds[i]
             max = bounds[i+1]
 
-            self.ds.append((max-min)/(N-1))
-            self.axes.append(np.linspace(min, max, N, endpoint=True))
-            momenta.append(2 * np.pi * fft.fftfreq(N, self.ds[i//2]))
+            self.ds.append((max-min)/(N+1))
+
+            if(isDirichlet):
+                self.axes.append(min + self.ds[-1] * np.arange(1, N + 1))   # walls excluded
+                self.momenta.append(np.pi * np.arange(1, N + 1) / (max - min))
+            else:
+                self.momenta.append(2 * np.pi * fft.fftfreq(N, self.ds[-1]))
+                self.axes.append(np.linspace(min, max, N, endpoint=True))  
+
+
 
         self.axes = np.meshgrid(*self.axes, indexing='xy')
-        momenta = np.meshgrid(*momenta, indexing='xy')
-        self.momenta = sum([p**2 for p in momenta])
+        self.momenta = sum(p**2 for p in np.meshgrid(*self.momenta, indexing='xy'))
 
         self.hbar, self.m = hbar, m
         self.N = N
@@ -146,7 +150,7 @@ class Sim:
 
         #print(f"method utilizes {8 * N**2 * 4} bytes in cache and {8 * (N/stride)**2 * 4 * anim_length} bytes in storage")
 
-        times, probs = _solve(tf, dt, p, v, a, b, save_every, stride)
+        times, probs = _solve(tf, dt, p, v, a, b, save_every, stride, self.isDirichlet)
         self.times = np.asarray(times)
         self.probs = np.asarray(probs)
 
@@ -179,7 +183,15 @@ def ham(k, p, V, a, b, N, da):
             k[x,y] = 1j * (a * (p[x+1, y] + p[x,y+1] - 4 * p[x,y] + p[x-1,y] + p[x,y-1]) / (da) - b * V[x,y] * p[x,y])
 
 #@njit
-def _splitstep(p, a, b):
+def _splitstepD(p, a, b):
+    #a = -1j * dt / 2 * hbar
+    #b = -1j * dt / 2 * hbar * m
+    p *= a
+    p = fft.idstn(b * fft.dstn(p, workers=-2), workers=-2)
+    p *= a
+    return p
+
+def _splitstepF(p, a, b):
     #a = -1j * dt / 2 * hbar
     #b = -1j * dt / 2 * hbar * m
     p *= a
@@ -188,7 +200,7 @@ def _splitstep(p, a, b):
     return p
 
 #@njit
-def _solve(tf, dt, p0, v, a, b, save_every : int, stride):
+def _solve(tf, dt, p0, v, a, b, save_every : int, stride, isDirichlet):
     """Returns (times, psi_array) with shape (n_saved, N)."""
     steps = int(round(tf / dt))
     n_saved = (max(steps, 0) // save_every)
@@ -199,14 +211,19 @@ def _solve(tf, dt, p0, v, a, b, save_every : int, stride):
 
     p = np.copy(p0)
 
-    #rk4
-    for t in range(steps):
-        
-        p = _splitstep(p, a, b)
-        
-        if (t + 1) % save_every == 0:
-            i = (t+1) // save_every - 1
-            times[i] = (t+1)*dt
-            probs[i] = np.abs(p[sl])**2
+    if(isDirichlet):
+        for t in range(steps):
+            p = _splitstepD(p, a, b)
+            if (t + 1) % save_every == 0:
+                i = (t+1) // save_every - 1
+                times[i] = (t+1)*dt
+                probs[i] = np.abs(p[sl])**2
+    else:
+        for t in range(steps):
+            p = _splitstepF(p, a, b)
+            if (t + 1) % save_every == 0:
+                i = (t+1) // save_every - 1
+                times[i] = (t+1)*dt
+                probs[i] = np.abs(p[sl])**2
     
     return times, probs
