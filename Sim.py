@@ -1,5 +1,6 @@
 import numpy as np
 import scipy.fft as fft
+
 from numba import njit, prange
 from typing import Callable
 import matplotlib.pyplot as plt
@@ -89,6 +90,7 @@ class Sim:
         x_max:Bounds of animation
         N = how fine to integrate
         """
+
         dim = len(bounds) // 2
         self.dim = dim
 
@@ -98,14 +100,16 @@ class Sim:
             min = bounds[i]
             max = bounds[i+1]
 
-            self.ds.append((max-min)/(N+1))
+            
 
             if(isDirichlet):
+                self.ds.append((max-min)/(N+1))
                 self.axes.append(min + self.ds[-1] * np.arange(1, N + 1))   # walls excluded
                 self.momenta.append(np.pi * np.arange(1, N + 1) / (max - min))
             else:
+                self.ds.append((max-min)/(N))
                 self.momenta.append(2 * np.pi * fft.fftfreq(N, self.ds[-1]))
-                self.axes.append(np.linspace(min, max, N, endpoint=True))  
+                self.axes.append(min + self.ds[-1] * np.arange(N))  
 
 
 
@@ -186,18 +190,19 @@ def ham(k, p, V, a, b, N, da):
 def _splitstepD(p, a, b):
     #a = -1j * dt / 2 * hbar
     #b = -1j * dt / 2 * hbar * m
-    p *= a
+    p = a * p
     p = fft.idstn(b * fft.dstn(p, workers=-2), workers=-2)
-    p *= a
+    p = a * p
     return p
 
 def _splitstepF(p, a, b):
     #a = -1j * dt / 2 * hbar
     #b = -1j * dt / 2 * hbar * m
-    p *= a
-    p = fft.ifftn(b * fft.fftn(p, workers=-2), workers=-2)
-    p *= a
+    p = a * p
+    p = fft.ifftn(b * fft.fftn(p))
+    p = a * p
     return p
+
 
 #@njit
 def _solve(tf, dt, p0, v, a, b, save_every : int, stride, isDirichlet):
