@@ -81,7 +81,7 @@ class Sim:
             return FuncAnimation(fig, update, frames=len(times),
                                 interval=interval, blit=False)
             
-    def __init__(self, psi0: Callable, V: Callable, bounds, stride:int, isDirichlet=True, N=2048,
+    def __init__(self, psi0: Callable, V: Callable, bounds, stride:int, typeS="d", N=2048,
                  hbar=1.0, m=1.0):
         """
         psi0: initial wavefunction in x-basis
@@ -95,21 +95,20 @@ class Sim:
         self.dim = dim
 
         self.ds, self.axes, self.momenta = [], [], []
-        self.isDirichlet = isDirichlet
+        self.typeS = typeS
         for i in range(0, len(bounds), 2):
             min = bounds[i]
             max = bounds[i+1]
 
-            
-
-            if(isDirichlet):
+            if(typeS == "d" or typeS == "c"):
                 self.ds.append((max-min)/(N+1))
                 self.axes.append(min + self.ds[-1] * np.arange(1, N + 1))   # walls excluded
                 self.momenta.append(np.pi * np.arange(1, N + 1) / (max - min))
-            else:
+            elif (typeS == "f"):
                 self.ds.append((max-min)/(N))
                 self.momenta.append(2 * np.pi * fft.fftfreq(N, self.ds[-1]))
                 self.axes.append(min + self.ds[-1] * np.arange(N))  
+            
 
 
 
@@ -154,7 +153,7 @@ class Sim:
 
         #print(f"method utilizes {8 * N**2 * 4} bytes in cache and {8 * (N/stride)**2 * 4 * anim_length} bytes in storage")
 
-        times, probs = _solve(tf, dt, p, v, a, b, save_every, stride, self.isDirichlet)
+        times, probs = _solve(tf, dt, p, v, a, b, save_every, stride, self.typeS)
         self.times = np.asarray(times)
         self.probs = np.asarray(probs)
 
@@ -195,6 +194,14 @@ def _splitstepD(p, a, b):
     p = a * p
     return p
 
+def _splitstepC(p, a, b):
+    #a = -1j * dt / 2 * hbar
+    #b = -1j * dt / 2 * hbar * m
+    p = a * p
+    p = fft.idctn(b * fft.dctn(p, workers=-2), workers=-2)
+    p = a * p
+    return p
+
 def _splitstepF(p, a, b):
     #a = -1j * dt / 2 * hbar
     #b = -1j * dt / 2 * hbar * m
@@ -205,7 +212,7 @@ def _splitstepF(p, a, b):
 
 
 #@njit
-def _solve(tf, dt, p0, v, a, b, save_every : int, stride, isDirichlet):
+def _solve(tf, dt, p0, v, a, b, save_every : int, stride, typeS):
     """Returns (times, psi_array) with shape (n_saved, N)."""
     steps = int(round(tf / dt))
     n_saved = (max(steps, 0) // save_every)
@@ -216,17 +223,24 @@ def _solve(tf, dt, p0, v, a, b, save_every : int, stride, isDirichlet):
 
     p = np.copy(p0)
 
-    if(isDirichlet):
+    if(typeS == "d"):
         for t in range(steps):
             p = _splitstepD(p, a, b)
-            if (t + 1) % save_every == 0:
+            if (((t + 1) % save_every == 0) or (t == 0)):
                 i = (t+1) // save_every - 1
                 times[i] = (t+1)*dt
                 probs[i] = np.abs(p[sl])**2
-    else:
+    elif(typeS == "f"):
         for t in range(steps):
             p = _splitstepF(p, a, b)
-            if (t + 1) % save_every == 0:
+            if (((t + 1) % save_every == 0) or (t == 0)):
+                i = (t+1) // save_every - 1
+                times[i] = (t+1)*dt
+                probs[i] = np.abs(p[sl])**2
+    elif(typeS == "c"):
+        for t in range(steps):
+            p = _splitstepC(p, a, b)
+            if (((t + 1) % save_every == 0) or (t == 0)):
                 i = (t+1) // save_every - 1
                 times[i] = (t+1)*dt
                 probs[i] = np.abs(p[sl])**2
