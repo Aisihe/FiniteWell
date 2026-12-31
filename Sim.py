@@ -189,9 +189,9 @@ def ham(k, p, V, a, b, N, da):
 def _splitstepD(p, a, b):
     #a = -1j * dt / 2 * hbar
     #b = -1j * dt / 2 * hbar * m
-    p = a * p
-    p = fft.idstn(b * fft.dstn(p, workers=-2), workers=-2)
-    p = a * p
+    p = multiplix(p, a)
+    p = fft.idstn(multiplix(fft.dstn(p), b))
+    p = multiplix(p, a)
     return p
 
 def _splitstepC(p, a, b):
@@ -205,10 +205,18 @@ def _splitstepC(p, a, b):
 def _splitstepF(p, a, b):
     #a = -1j * dt / 2 * hbar
     #b = -1j * dt / 2 * hbar * m
-    p = a * p
-    p = fft.ifftn(b * fft.fftn(p))
-    p = a * p
+    p = multiplix(p, a)
+    p = fft.ifftn(multiplix(fft.fftn(p), b))
+    p = multiplix(p, a)
     return p
+
+@njit(parallel=True)
+def multiplix(X, Y):
+    x, y = X.shape
+    for i in prange(x):
+        for j in range(y):
+            X[i, j] *= Y[i, j]
+    return X
 
 
 #@njit
